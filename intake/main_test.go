@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"testing"
 
 	"github.com/aws/aws-lambda-go/events"
@@ -14,36 +15,22 @@ func TestHandler(t *testing.T) {
 		expectedError error
 	}{
 		{
-			// mock a request with an empty SourceIP
-			name: "empty IP",
+			// mock a valid request
+			name: "valid request",
 			request: events.APIGatewayProxyRequest{
 				RequestContext: events.APIGatewayProxyRequestContext{
-					Identity: events.APIGatewayRequestIdentity{
-						SourceIP: "",
-					},
+					HTTPMethod: "POST",
 				},
+				Body: `{"sender_id": 123, "receiver_id": 456, "amount": 100, "currency": "USD"}`,
 			},
-			expectedBody:  "Hello, world!\n",
-			expectedError: nil,
-		},
-		{
-			// mock a request with a localhost SourceIP
-			name: "localhost IP",
-			request: events.APIGatewayProxyRequest{
-				RequestContext: events.APIGatewayProxyRequestContext{
-					Identity: events.APIGatewayRequestIdentity{
-						SourceIP: "127.0.0.1",
-					},
-				},
-			},
-			expectedBody:  "Hello, 127.0.0.1!\n",
+			expectedBody:  "Accepted\n",
 			expectedError: nil,
 		},
 	}
 
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
-			response, err := handler(testCase.request)
+			response, err := handler(context.Background(), testCase.request)
 			if err != testCase.expectedError {
 				t.Errorf("Expected error %v, but got %v", testCase.expectedError, err)
 			}
@@ -52,8 +39,8 @@ func TestHandler(t *testing.T) {
 				t.Errorf("Expected response %v, but got %v", testCase.expectedBody, response.Body)
 			}
 
-			if response.StatusCode != 200 {
-				t.Errorf("Expected status code 200, but got %v", response.StatusCode)
+			if response.StatusCode != 202 {
+				t.Errorf("Expected status code 202, but got %v", response.StatusCode)
 			}
 		})
 	}
