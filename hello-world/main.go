@@ -19,7 +19,7 @@ func handler(request events.APIGatewayProxyRequest) (events.APIGatewayProxyRespo
 
 	return events.APIGatewayProxyResponse{
 		Body:       greeting,
-		StatusCode: 200,
+		StatusCode: 202,
 	}, nil
 }
 
