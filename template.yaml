@@ -30,32 +30,6 @@ Resources:
       Environment:
         Variables:
           TABLE_NAME: !Ref TransfersTable
-          QUEUE_URL: !Ref TransfersQueue
-      Policies:
-        - DynamoDBCrudPolicy:
-            TableName: !Ref TransfersTable
-        - SQSSendMessagePolicy:
-            QueueName: !Ref TransfersQueue
-
-  ProcessorFunction:
-    Type: AWS::Serverless::Function
-    Metadata:
-      BuildMethod: go1.x
-    Properties:
-      CodeUri: processor/
-      Handler: bootstrap
-      Runtime: provided.al2023
-      Architectures:
-        - x86_64
-      Events:
-        ProcessorTransfer:
-          Type: SQS
-          Properties:
-            Queue: !GetAtt TransfersQueue.Arn
-            BatchSize: 1
-      Environment:
-        Variables:
-          TABLE_NAME: !Ref TransfersTable
       Policies:
         - DynamoDBCrudPolicy:
             TableName: !Ref TransfersTable
@@ -67,12 +41,6 @@ Resources:
       PrimaryKey:
         Name: id
         Type: String
-  
-  TransfersQueue:
-    Type: AWS::SQS::Queue
-    Properties:
-      QueueName: transfer-intake-Queue
-      VisibilityTimeout: 30
 
 Outputs:
   TransferIntakeApi:
