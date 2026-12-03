@@ -1,141 +1,106 @@
 # transfer-intake
 
-This is a sample template for transfer-intake - Below is a brief explanation of what we have generated for you:
+A serverless intake API for payment transfers, written in Go and deployed on AWS with SAM.
+
+Clients submit a transfer and get an immediate `202 Accepted` with a status URL, instead of waiting for the transfer to be processed. This mirrors how payment systems usually accept work: acknowledge fast, persist durably, process asynchronously.
+
+## Architecture
+
+**Current (on `main`):**
+
+```mermaid
+flowchart LR
+    C[Client] -->|POST /transfers| AG[API Gateway]
+    AG --> L[Intake Lambda<br/>Go]
+    L -->|PutItem<br/>status = PENDING| D[(DynamoDB<br/>transfers)]
+    L -->|202 + status URL| C
+```
+
+**Target design (work in progress on the `wip-sqs` branch):**
+
+```mermaid
+flowchart LR
+    C[Client] -->|POST /transfers<br/>Idempotency-Key| AG[API Gateway]
+    AG --> L[Intake Lambda]
+    L -->|conditional PutItem| D[(DynamoDB)]
+    D -->|Streams| Q[SQS queue]
+    Q --> P[Processor Lambda]
+    P -->|status = COMPLETED / FAILED| D
+    Q -->|after 3 failed receives| DLQ[Dead-letter queue]
+    C -->|GET /transfers/id| AG
+```
+
+## API
+
+### `POST /transfers`
+
+Request:
+
+```json
+{
+  "sender_id": 123,
+  "receiver_id": 456,
+  "amount": 10050,
+  "currency": "USD"
+}
+```
+
+Response `202 Accepted`:
+
+```json
+{
+  "id": "6f1c2b0e-8a7d-4c1e-9b8a-2f3d4e5a6b7c",
+  "status": "PENDING",
+  "status_url": "/transfers/6f1c2b0e-8a7d-4c1e-9b8a-2f3d4e5a6b7c"
+}
+```
+
+Errors: `400` if the body isn't valid JSON, `500` if the write to DynamoDB fails.
+
+## Design decisions
+
+- **Accept asynchronously (`202` + status URL).** The client isn't held open while the transfer is processed. Processing can be retried, slowed down or scaled without changing the API contract.
+- **Amounts as integers.** `amount` is an `int64` in minor units (e.g. cents), so there's no floating-point rounding on money. <!-- TODO Tomás: confirm this is the intended convention -->
+- **DynamoDB for transfer state.** Access is by transfer ID (key-value), it's serverless, and it supports conditional writes, which the idempotency design relies on.
+- **Infrastructure as code with SAM.** The whole stack (API, function, table, IAM policies) is defined in `template.yaml` and deploys with one command.
+- **Least-privilege IAM.** The intake function only gets CRUD access to its own table.
+
+## Known trade-off: the dual-write problem
+
+The planned flow writes the transfer to DynamoDB *and* publishes it to SQS. If those are two separate calls, a failure between them leaves a transfer stored as `PENDING` but never processed, and a client retry would create a duplicate.
+
+Options I'm evaluating:
+
+1. **DynamoDB Streams → SQS** (preferred): the intake only writes to DynamoDB; the stream publishes the change, so there's a single write.
+2. **Transactional outbox:** write the transfer and an outbox record in one `TransactWriteItems`, with a relay publishing from the outbox.
+3. **Idempotency keys:** a client-supplied `Idempotency-Key` stored with a conditional write (`attribute_not_exists`), so retries return the original transfer instead of creating a new one. This is needed regardless of which option is chosen above.
+
+## Running it
+
+Requirements: Go 1.24+, AWS SAM CLI, Docker (for local runs), AWS credentials.
 
 ```bash
-.
-├── Makefile                    <-- Make to automate build
-├── README.md                   <-- This instructions file
-├── hello-world                 <-- Source code for a lambda function
-│   ├── main.go                 <-- Lambda function code
-│   └── main_test.go            <-- Unit tests
-└── template.yaml
+make            # sam build
+sam deploy      # uses samconfig.toml (stack: transfer-intake, region: us-east-1)
 ```
 
-## Requirements
-
-* AWS CLI already configured with Administrator permission
-* [Docker installed](https://www.docker.com/community-edition)
-* [Golang](https://golang.org)
-* SAM CLI - [Install the SAM CLI](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/serverless-sam-cli-install.html)
-
-## Setup process
-
-### Installing dependencies & building the target 
-
-In this example we use the built-in `sam build` to automatically download all the dependencies and package our build target.   
-Read more about [SAM Build here](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-cli-command-reference-sam-build.html) 
-
-The `sam build` command is wrapped inside of the `Makefile`. To execute this simply run
- 
-```shell
-make
-```
-
-### Local development
-
-**Invoking function locally through local API Gateway**
+Local API (still writes to the DynamoDB table in your AWS account):
 
 ```bash
 sam local start-api
+curl -X POST http://localhost:3000/transfers \
+  -H "Content-Type: application/json" \
+  -d '{"sender_id":123,"receiver_id":456,"amount":10050,"currency":"USD"}'
 ```
 
-If the previous command ran successfully you should now be able to hit the following local endpoint to invoke your function `http://localhost:3000/hello`
+## Roadmap
 
-**SAM CLI** is used to emulate both Lambda and API Gateway locally and uses our `template.yaml` to understand how to bootstrap this environment (runtime, where the source code is, etc.) - The following excerpt is what the CLI will read in order to initialize an API and its routes:
-
-```yaml
-...
-Events:
-    HelloWorld:
-        Type: Api # More info about API Event Source: https://github.com/awslabs/serverless-application-model/blob/master/versions/2016-10-31.md#api
-        Properties:
-            Path: /hello
-            Method: get
-```
-
-## Packaging and deployment
-
-AWS Lambda Golang runtime requires a flat folder with the executable generated on build step. SAM will use `CodeUri` property to know where to look up for the application:
-
-```yaml
-...
-    FirstFunction:
-        Type: AWS::Serverless::Function
-        Properties:
-            CodeUri: hello_world/
-            ...
-```
-
-To deploy your application for the first time, run the following in your shell:
-
-```bash
-sam deploy --guided
-```
-
-The command will package and deploy your application to AWS, with a series of prompts:
-
-* **Stack Name**: The name of the stack to deploy to CloudFormation. This should be unique to your account and region, and a good starting point would be something matching your project name.
-* **AWS Region**: The AWS region you want to deploy your app to.
-* **Confirm changes before deploy**: If set to yes, any change sets will be shown to you before execution for manual review. If set to no, the AWS SAM CLI will automatically deploy application changes.
-* **Allow SAM CLI IAM role creation**: Many AWS SAM templates, including this example, create AWS IAM roles required for the AWS Lambda function(s) included to access AWS services. By default, these are scoped down to minimum required permissions. To deploy an AWS CloudFormation stack which creates or modifies IAM roles, the `CAPABILITY_IAM` value for `capabilities` must be provided. If permission isn't provided through this prompt, to deploy this example you must explicitly pass `--capabilities CAPABILITY_IAM` to the `sam deploy` command.
-* **Save arguments to samconfig.toml**: If set to yes, your choices will be saved to a configuration file inside the project, so that in the future you can just re-run `sam deploy` without parameters to deploy changes to your application.
-
-You can find your API Gateway Endpoint URL in the output values displayed after deployment.
-
-### Testing
-
-We use `testing` package that is built-in in Golang and you can simply run the following command to run our tests:
-
-```shell
-cd ./hello-world/
-go test -v .
-```
-# Appendix
-
-### Golang installation
-
-Please ensure Go 1.x (where 'x' is the latest version) is installed as per the instructions on the official golang website: https://golang.org/doc/install
-
-A quickstart way would be to use Homebrew, chocolatey or your linux package manager.
-
-#### Homebrew (Mac)
-
-Issue the following command from the terminal:
-
-```shell
-brew install golang
-```
-
-If it's already installed, run the following command to ensure it's the latest version:
-
-```shell
-brew update
-brew upgrade golang
-```
-
-#### Chocolatey (Windows)
-
-Issue the following command from the powershell:
-
-```shell
-choco install golang
-```
-
-If it's already installed, run the following command to ensure it's the latest version:
-
-```shell
-choco upgrade golang
-```
-
-## Bringing to the next level
-
-Here are a few ideas that you can use to get more acquainted as to how this overall process works:
-
-* Create an additional API resource (e.g. /hello/{proxy+}) and return the name requested through this new path
-* Update unit test to capture that
-* Package & Deploy
-
-Next, you can use the following resources to know more about beyond hello world samples and how others structure their Serverless applications:
-
-* [AWS Serverless Application Repository](https://aws.amazon.com/serverless/serverlessrepo/)
+- [x] `POST /transfers` → Lambda (Go) → DynamoDB, `202` + status URL
+- [ ] Input validation (positive amount, ISO 4217 currency, sender ≠ receiver)
+- [ ] Read table name from `TABLE_NAME` instead of hardcoding it
+- [ ] Unit tests with the AWS clients behind interfaces (mocked)
+- [ ] Idempotency keys with conditional writes
+- [ ] SQS + processor Lambda + dead-letter queue
+- [ ] `GET /transfers/{id}` status endpoint
+- [ ] Structured logging without sensitive payload fields
+- [ ] Load test and results
